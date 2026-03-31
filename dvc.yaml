@@ -1,0 +1,34 @@
+vars:
+  - config.yaml
+
+artifacts:
+  ${artifact_name}:
+    path: ${model_path}
+    type: model
+    desc: "Telemanom anomaly detection model"
+
+stages:
+  detect_anomalies:
+    cmd: python example.py -l labeled_anomalies_test.csv
+    deps:
+      - example.py
+      - telemanom/
+      - config.yaml
+      - data/train
+      - data/test
+    params:
+      - config.yaml:
+          - train
+          - predict
+          - git_revision
+          - model_path
+          - epochs
+          - loss_metric
+          - optimizer
+          - validation_split
+          - dropout
+          - lstm_batch_size
+          
+    outs:
+      - results
+      

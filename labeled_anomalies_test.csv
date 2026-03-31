@@ -1,0 +1,4 @@
+chan_id,spacecraft,anomaly_sequences,class,num_values
+E-8,SMAP,"[[5400, 6022]]",[point],8532
+E-11,SMAP,"[[5000, 5050], [5614, 5857]]","[contextual, contextual]",85140
+P-7,SMAP,"[[4950, 6600]]",[contextual],8071

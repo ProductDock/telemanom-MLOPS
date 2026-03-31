@@ -1,0 +1,95 @@
+# When a branch is merged into main or staging, or production ( via PR), this workflow 
+# trains and evaluates the model, pushes the model to the GTO registry and posts
+# a CML report as a github comment
+
+name: Train, evaluate and push the model
+
+on:
+   pull_request:
+    branches: [ "main", "stage", "production"]  
+    types: [ closed ]
+
+jobs:
+  train-evaluate-model:
+    if: github.event.pull_request.merged == true
+    #'id-token' with the intended permissions for workload identity federation
+    permissions: write-all
+
+    runs-on: ubuntu-22.04
+    steps:
+     
+      - name: "Chekcout the repository"
+        uses: actions/checkout@v2
+        with:
+          token: ${{secrets.MY_PAT}}
+          ref: ${{ github.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+      
+      - name: Fetch tags
+        run: git fetch --tags
+  
+      - name: "Google Auth"
+        id: auth
+        uses: 'google-github-actions/auth@v2'
+        with:
+          token_format: 'access_token'
+          workload_identity_provider: '${{ secrets.WIF_PROVIDER }}' # e.g.  - # e.g.  - projects/$(PROJECT_NUMBER)/locations/global/workloadIdentityPools/$(CREATED_WI_POOL)/providers/$(CREATED_PROVIDER_NAME)
+          service_account: '${{ secrets.WIF_SERVICE_ACCOUNT }}' # e.g. - $(SERVICE_ACCOUNT)@$(PROJECT_ID).iam.gserviceaccount.com
+
+      - name: "Setup CML"
+        uses: iterative/setup-cml@v2
+     
+      - name: "Setup python version"
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10.13'
+
+      - name: "Install requirements"
+        run: |
+            pip install --ignore-installed -r requirements.txt
+            pip install dvc "dvc[gs]"
+            echo 'DVC is installed'
+            dvc remote add -d dvc-remote-gs-bucket gs://${{ vars.BUCKET_NAME}}/${{ vars.DVC_PATH}} --force
+      - name: " Train and evaluate the model"
+        run: |
+            dvc pull --run-cache
+            dvc repro
+
+      - name: Write CML report
+        env:
+          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rm -f report.md
+          cat results/*.csv >> report.md
+          echo "### Visualization Channel:E-8" >> report.md
+          echo "![](results/y_y_hat_comparison.png)" >> report.md
+          cml comment create report.md
+
+      - name: "GTO: figure out what was registered/promoted and show the Registry state"
+        id: gto
+        uses: iterative/gto-action@v2
+
+      - name: "Push tags to git and the model to gto if changed"
+        env:
+          USERNAME: ${{ secrets.USERNAME }}
+          USER_EMAIL: ${{ secrets.USER_EMAIL}}
+          ARTIFACT_NAME: ${{ vars.ARTIFACT_NAME}} #artifacts_name should correspond to artifact_name from dvc.yaml file
+                                                  
+        run: |
+            git config --global user.name $USERNAME
+            git config --global user.email  $USER_EMAIL
+            statusResult="$(git status -u --porcelain)" 
+            if [[ ! -z ${statusResult} ]]; then
+              dvc commit
+              dvc push
+              git add data/train.dvc data/test.dvc dvc.lock models/telemanom.h5.dvc report.md
+              git commit -m "Update DVC outputs from CI"       
+              gto assign $ARTIFACT_NAME --stage ${{github.ref_name}}  
+            else
+              short_sha=$(git rev-parse --short ${{ github.sha }})
+              git_hash="$ARTIFACT_NAME#${{github.ref_name}}#$short_sha"
+              git tag -a $git_hash -m "docker version"
+            fi;
+            git push origin --tags
+        
+     

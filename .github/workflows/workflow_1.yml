@@ -1,0 +1,65 @@
+# This worklfow is triggered on every push to Git branches
+# exept "main", "stage", and "production". It trains and evaluates the model
+# and posts a CML report as a github comment
+
+name: Train and evaluate the model
+
+on:
+  push:
+    branches-ignore: [ "main", "stage", "production"]  
+
+jobs:
+  train-evaluate-model:
+    #'id-token' with the intended permissions for workload identity federation
+    permissions: write-all
+
+    runs-on: ubuntu-22.04 # since Telemanom uses older python version, we needed to adjust the machine
+    steps:
+     
+      - name: "Chekcout the repository"
+        uses: actions/checkout@v4
+        with:
+          token: ${{secrets.MY_PAT}}
+
+      - name: Fetch tags
+        run: git fetch --tags
+
+      - name: "Google Auth"
+        id: auth
+        uses: 'google-github-actions/auth@v2'
+        with:
+          token_format: 'access_token'
+          workload_identity_provider: '${{ secrets.WIF_PROVIDER }}' # e.g.  - projects/$(PROJECT_NUMBER)/locations/global/workloadIdentityPools/$(CREATED_WI_POOL)/providers/$(CREATED_PROVIDER_NAME)
+          service_account: '${{ secrets.WIF_SERVICE_ACCOUNT }}' # e.g. - my-service-account@my-project.iam.gserviceaccount.com
+
+      - name: "Setup CML"
+        uses: iterative/setup-cml@v2
+
+      - name: "Setup python version"
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10.13'
+
+      - name: "Install requirements"
+        run: |
+            pip install --ignore-installed -r requirements.txt
+            pip install dvc "dvc[gs]"
+            echo 'DVC is installed'
+            dvc remote add -d dvc-remote-gs-bucket gs://${{ vars.BUCKET_NAME}}/${{ vars.DVC_PATH}} --force
+      - name: " Train and evaluate the model"
+        env:
+          MODEL_REPO: ${{ vars.MODEL_REPO }}
+        run: |
+            dvc pull --run-cache
+            dvc repro
+
+      - name: Write CML report
+        env:
+          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Post reports as comments in GitHub
+          rm -f report.md
+          cat results/*.csv >> report.md
+          echo "### Visualization Channel:E-8" >> report.md
+          echo "![](results/y_y_hat_comparison.png)" >> report.md
+          cml comment create report.md

@@ -1,0 +1,124 @@
+# When a branch is merged into main or staging and workflow_3 completes successfully, this workflow 
+# builds a Docker image containing the updated ML model and pushes it to the Docker registry.
+# It also updates the Docker image reference in the corresponding GitHub repository for deployment.
+
+name: Publish docker image
+on:
+  push:
+    tags:
+      - '*#*'
+      
+jobs:
+    push_to_registry:
+      permissions: write-all
+      name: Push Docker image to Docker Hub
+      runs-on: ubuntu-22.04
+      steps:
+          - name: "Checkout the repo"
+            uses: actions/checkout@v3
+            with:
+              token: ${{secrets.MY_PAT}}
+
+          - name: Log in to Docker Hub
+            uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a
+            with:
+              username: ${{ secrets.DOCKER_USERNAME }}
+              password: ${{ secrets.DOCKER_PASSWORD }}
+        
+          - name: Extract metadata (tags, labels) for Docker
+            id: meta
+            uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
+            with:
+              images: ${{vars.DOCKER_HUB_NAMESPACE}}/${{vars.DOCKER_HUB_REPOSITORY}}
+          
+          - name: Create docker tag
+            id: created_tag
+            run: |
+              DOCKER_TAG=$(echo ${{vars.DOCKER_HUB_NAMESPACE}}/${{vars.DOCKER_HUB_REPOSITORY}}:${{github.ref_name}} | sed 's/#/_/g')
+              echo "DOCKER_TAG=$DOCKER_TAG" >> "$GITHUB_OUTPUT"
+
+          - name: "Google Auth"
+            id: auth
+            uses: 'google-github-actions/auth@v2'
+            with:
+              token_format: 'access_token'
+              workload_identity_provider: '${{ secrets.WIF_PROVIDER }}' # e.g.  - # e.g.  - projects/$(PROJECT_NUMBER)/locations/global/workloadIdentityPools/$(CREATED_WI_POOL)/providers/$(CREATED_PROVIDER_NAME)
+              service_account: '${{ secrets.WIF_SERVICE_ACCOUNT }}' # e.g. - $(SERVICE_ACCOUNT)@$(PROJECT_ID).iam.gserviceaccount.com
+
+          - name: "Setup python version"
+            uses: actions/setup-python@v5
+            with:
+              python-version: '3.10.13'
+              
+          - name: "Install requirements"
+            run: |
+                pip install --ignore-installed -r requirements.txt
+                pip install dvc "dvc[gs]"
+                echo 'DVC is installed'
+                dvc remote add -d dvc-remote-bucket gs://${{ vars.BUCKET_NAME}}/${{ vars.DVC_PATH}}
+        
+          - name: "Get the model"
+            run: |
+                dvc pull
+                ls 
+          - name: Build and push Docker image
+            uses: docker/build-push-action@v5
+            env:
+              DOCKER_TAG: ${{ steps.created_tag.outputs.DOCKER_TAG }}
+              MODEL_PATH: ${{ vars.MODEL_PATH }}
+              LABELS_PATH: ${{ vars.LABELS_PATH}}
+            with:
+              context: .
+              file: ./Dockerfile
+              push: true
+              tags: ${{ env.DOCKER_TAG }}
+              labels: ${{ steps.meta.outputs.labels }}
+              build-args: |
+                MODEL_PATH=${{ env.MODEL_PATH}}
+                LABELS_PATH=${{ vars.LABELS_PATH}}
+    
+          - name: Check out deployment repo
+            uses: actions/checkout@v4
+            with:
+              token: ${{secrets.MY_PAT}}
+              repository: ${{ vars.DEPLOYMENT_REPO }}
+          
+          - name: Change image version for deployment
+            id: change_image_version
+            env:
+              DOCKER_TAG: ${{ steps.created_tag.outputs.DOCKER_TAG }}
+            run: |
+                  file=""
+                  dir=""
+                  if [[ ${{github.ref_name}} == *"#main#"* ]]
+                  then
+                    dir="prediction/dev"
+                    cd $dir
+                    file="dev-model-prediction.yaml"
+                  elif [[ ${{github.ref_name}} == *"#stage#"* ]]
+                  then
+                    dir="prediction/stage"
+                    cd $dir
+                    file="staging-model-prediction.yaml"
+                  elif [[ ${{github.ref_name}} == *"#production#"* ]]
+                  then
+                    dir="prediction/prod"
+                    cd $dir
+                    file="prod-model-prediction.yaml"
+                  fi
+                  sed -i "s|- image:.*$|- image: $DOCKER_TAG|g" $file
+                  echo "CHANGED_FILE=$file" >> "$GITHUB_OUTPUT"
+                  echo "FILE_DIR=$dir" >> "$GITHUB_OUTPUT"
+
+          - name: "Push the changed model in deployment repo to git"
+            env:
+              USERNAME: ${{ secrets.USERNAME }}
+              USER_EMAIL: ${{ secrets.USER_EMAIL}}
+              CHANGED_FILE: ${{ steps.change_image_version.outputs.CHANGED_FILE }}
+              FILE_DIR: ${{ steps.change_image_version.outputs.FILE_DIR }}
+            run: |
+                git config --global user.name $USERNAME
+                git config --global user.email  $USER_EMAIL
+                git add $FILE_DIR/$CHANGED_FILE
+                git commit -m 'Change model version'
+                git push origin
