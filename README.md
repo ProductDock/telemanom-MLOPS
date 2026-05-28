@@ -5,6 +5,11 @@ This repository is a refactored and modernized version of the original [NASA JPL
 > **"A GitOps-Driven MLOps Framework: Formalizing Reproducibility and State Transitions in the Machine Learning Lifecycle"**
 
 ---
+## Attribution
+
+This project includes code derived from Telemanom: https://github.com/khundman/telemanom
+
+Original work licensed under Apache License 2.0.
 
 ## Local Setup & Reproducibility
 
